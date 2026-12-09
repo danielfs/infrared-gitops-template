@@ -1078,6 +1078,7 @@ func validate(d Data) error {
 	errs = append(errs, validateOrgLabels(d)...)
 	errs = append(errs, validateEdgeProof(d)...)
 	errs = append(errs, validatePrivateEdge(d)...)
+	errs = append(errs, validateClusterName(d.ClusterName))
 	for name, v := range map[string]string{"PlatformDomain": d.PlatformDomain, "InfraredHost": d.InfraredHost} {
 		if strings.ContainsAny(v, "/: *") || strings.HasPrefix(v, ".") || strings.HasSuffix(v, ".") {
 			errs = append(errs, fmt.Errorf("%s must be a bare DNS name, got %q", name, v))
@@ -1748,6 +1749,32 @@ func validateBackup(b BackupTarget) []error {
 	return errs
 }
 
+func validateClusterName(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("ClusterName must be a valid single path segment, got %q", name)
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("ClusterName must not contain path separators, got %q", name)
+	}
+	if !dnsLabel.MatchString(name) {
+		return fmt.Errorf("ClusterName must be a DNS label, got %q", name)
+	}
+	return nil
+}
+
+func safeChildPath(baseDir, relPath string) (string, error) {
+	cleanBase := filepath.Clean(baseDir)
+	dst := filepath.Join(cleanBase, filepath.FromSlash(relPath))
+	rel, err := filepath.Rel(cleanBase, dst)
+	if err != nil {
+		return "", err
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("destination path %q escapes output directory %q", dst, baseDir)
+	}
+	return dst, nil
+}
+
 // OutputPath maps a slash-separated path relative to template/ to its output
 // path: each segment equal to __cluster__ becomes the cluster name, and a
 // trailing .tmpl is stripped.
@@ -1767,6 +1794,11 @@ func Render(src, out string, d Data) (int, error) {
 	if entries, err := os.ReadDir(out); err == nil && len(entries) > 0 {
 		return 0, fmt.Errorf("output directory %s is not empty", out)
 	}
+
+	if err := validateClusterName(d.ClusterName); err != nil {
+		return 0, err
+	}
+
 	count := 0
 	err := filepath.WalkDir(src, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
@@ -1802,7 +1834,10 @@ func Render(src, out string, d Data) (int, error) {
 			}
 			content = buf.Bytes()
 		}
-		dst := filepath.Join(out, filepath.FromSlash(OutputPath(rel, d.ClusterName)))
+		dst, err := safeChildPath(out, OutputPath(rel, d.ClusterName))
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}

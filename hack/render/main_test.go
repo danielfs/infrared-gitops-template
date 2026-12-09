@@ -1776,3 +1776,44 @@ func TestPrivateEdge(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderDestinationMustBeChildOfOut(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(base, "template")
+	out := filepath.Join(base, "out")
+
+	tmplDir := filepath.Join(src, "clusters", "__cluster__")
+	if err := os.MkdirAll(tmplDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmplDir, "config.yaml"), []byte("ok: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	d := Data{
+		ClusterName:          "../../escaped",
+		ClusterFlavor:        "k3s",
+		GitopsRepoURL:        "https://github.com/acme/gitops",
+		DefaultBranch:        "main",
+		InfraredChartRepo:    "ghcr.io/darkshiftio/charts",
+		InfraredChartVersion: "0.1.0",
+		InfraredNamespace:    "infrared",
+		TemplateVersion:      "v0.1.0",
+	}
+
+	// Verify the resolved destination path is a strict child of out.
+	relOut := filepath.FromSlash(OutputPath("clusters/__cluster__/config.yaml", d.ClusterName))
+	dst := filepath.Join(out, relOut)
+
+	relFromOut, err := filepath.Rel(filepath.Clean(out), filepath.Clean(dst))
+	if err != nil {
+		t.Fatalf("filepath.Rel(%q, %q): %v", out, dst, err)
+	}
+	isChild := relFromOut != "." && relFromOut != ".." && !strings.HasPrefix(relFromOut, ".."+string(filepath.Separator))
+
+	// Run Render and verify that either Render refuses the path or nothing escapes out.
+	_, renderErr := Render(src, out, d)
+	if !isChild && renderErr == nil {
+		t.Fatalf("Render wrote outside out: dst=%q (rel=%q)", dst, relFromOut)
+	}
+}
